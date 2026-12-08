@@ -29,9 +29,10 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run build
         env:
-          # Google Drive sync: OAuth client id (public, not a secret). Set it in
-          # repo Settings > Secrets and variables > Actions > Variables. Empty = sync hidden.
-          VITE_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          # Google Drive sync: OAuth client id, from the repository secret GOOGLE_CLIENT_ID
+          # (Settings > Secrets and variables > Actions > Secrets). Note it still ends up
+          # in the site's public code: the browser needs it. Empty = sync option hidden.
+          VITE_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

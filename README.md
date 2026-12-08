@@ -45,7 +45,7 @@ To turn it on, you need a Google OAuth client ID. This is a one-time setup:
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
 2. Set up the **OAuth consent screen**, and add the scope `.../auth/drive.appdata`.
 3. Under **Credentials**, create an **OAuth client ID** of type **Web application**. Add `http://localhost:5173` and your site's origin (for example `https://<user>.github.io`) to **Authorized JavaScript origins**.
-4. For local development, copy `.env.example` to `.env.local` and paste the client ID into it. For GitHub Pages, add a repository variable named `GOOGLE_CLIENT_ID` under **Settings → Secrets and variables → Actions → Variables**.
+4. For local development, copy `.env.example` to `.env.local` and paste the client ID into it. For GitHub Pages, add a repository secret named `GOOGLE_CLIENT_ID` under **Settings → Secrets and variables → Actions → Secrets**.
 
 When no client ID is set, the Drive option is hidden. Google sign-ins last about an hour. When one expires, the sidebar shows **Sign in to sync**. Your edits are still saved in the browser while you are signed out.
 
