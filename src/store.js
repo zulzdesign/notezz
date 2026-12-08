@@ -7,12 +7,20 @@ import { uid, sketchIdsIn, textOf } from './util';
 import { idbGet, idbSet, idbDel } from './storage/idb';
 import { createBrowserBackend } from './storage/browserBackend';
 import { createFolderBackend, folderAccessSupported } from './storage/folderBackend';
+import { createDriveBackend, driveConfigured, signInToDrive, signOutOfDrive } from './storage/driveBackend';
+import { migrateLocalStorage, readLegacyFolderHandle, LEGACY_BACKUP_APP, LEGACY_WELCOME_TITLE } from './storage/legacy';
 
-export { sketchIdsIn, textOf, uid, folderAccessSupported };
+export { sketchIdsIn, textOf, uid, folderAccessSupported, driveConfigured };
 
-const MODE_KEY = 'margin-storage'; // 'folder' | 'browser'
-const UI_KEY = 'margin-ui';
-const SAVE_DELAY = 700;
+migrateLocalStorage(); // before the keys below are read
+
+const MODE_KEY = 'notezz-storage'; // 'folder' | 'browser' | 'drive'
+const SKETCH_VIEWS = ['full', 'thumb', 'hidden'];
+const SKETCH_NAME_MAX = 60;
+const UI_KEY = 'notezz-ui';
+const SAVE_DELAY = 700; // save once typing pauses this long (ms)...
+const SAVE_MAX_WAIT = 2000; // ...but never hold edits longer than this, even while typing non-stop
+const SYNC_EVERY = 60000; // Google Drive: how often to sync while the app is open (ms)
 
 const listeners = new Set();
 
@@ -30,20 +38,42 @@ const WELCOME_DOC = {
   ],
 };
 
+const WELCOME_TITLES = ['Welcome to Notezz', LEGACY_WELCOME_TITLE];
+
 const blankNote = (title = '', doc = EMPTY_DOC) => ({ id: uid(), title, doc, updatedAt: Date.now(), rev: 0 });
 
+export const isNarrow = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches;
+
 function loadUi() {
+  const defaults = { sideOpen: true, canvasOpen: true, sketchId: null, sketchView: 'full' };
+  let ui;
   try {
-    return { sideOpen: true, canvasOpen: true, sketchId: null, ...JSON.parse(localStorage.getItem(UI_KEY)) };
+    ui = { ...defaults, ...JSON.parse(localStorage.getItem(UI_KEY)) };
   } catch {
-    return { sideOpen: true, canvasOpen: true, sketchId: null };
+    ui = defaults;
   }
+  if (!SKETCH_VIEWS.includes(ui.sketchView)) ui.sketchView = 'full';
+  // On a phone the sidebar and canvas each cover the whole screen: start on the note.
+  if (isNarrow()) ui = { ...ui, sideOpen: false, canvasOpen: false };
+  return ui;
+}
+
+// Sketch names end up in the note's Markdown as image alt text: ![name](sketches/<id>.svg).
+// Brackets, backslashes and line breaks would break that line, so they are removed.
+export function cleanSketchName(raw) {
+  return String(raw ?? '')
+    .replace(/[[\]\\\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, SKETCH_NAME_MAX);
 }
 
 let state = {
   status: 'loading', // loading | setup | reconnect | ready
-  storage: null, // { kind: 'folder' | 'browser', label }
+  storage: null, // { kind: 'folder' | 'browser' | 'drive', label }
   saving: 'saved', // saved | pending | error
+  sync: null, // Google Drive only: pending | syncing | synced | signin | offline | error
+  syncedAt: 0, // Google Drive only: last time this device and Drive matched
   saveError: null,
   notes: {},
   order: [],
@@ -84,6 +114,7 @@ export function useStore(selector) {
 let backend = null;
 let dirty = { notes: new Set(), sketches: new Set(), deletedNotes: new Set(), deletedSketches: new Set() };
 let flushTimer = null;
+let dirtySince = 0; // when the oldest unsaved edit was made
 
 const isDirty = (kind, id) => (kind === 'note' ? dirty.notes.has(id) : dirty.sketches.has(id));
 
@@ -99,8 +130,10 @@ function markDirty(kind, id) {
     dirty.deletedSketches.add(id);
   }
   if (state.saving !== 'pending') setState((s) => ({ ...s, saving: 'pending' }));
+  const now = Date.now();
+  if (!dirtySince) dirtySince = now;
   clearTimeout(flushTimer);
-  flushTimer = setTimeout(flush, SAVE_DELAY);
+  flushTimer = setTimeout(flush, Math.min(SAVE_DELAY, Math.max(0, dirtySince + SAVE_MAX_WAIT - now)));
 }
 
 // Saves and rescans touch the same files, so they run one at a time.
@@ -122,6 +155,7 @@ async function saveDirty() {
   };
   if (!batch.notes.length && !batch.sketches.length && !batch.deletedNotes.length && !batch.deletedSketches.length) return;
   dirty = { notes: new Set(), sketches: new Set(), deletedNotes: new Set(), deletedSketches: new Set() };
+  dirtySince = 0;
   try {
     await backend.save(batch, state);
     const more = dirty.notes.size || dirty.sketches.size || dirty.deletedNotes.size || dirty.deletedSketches.size;
@@ -142,10 +176,18 @@ async function saveDirty() {
 if (typeof window !== 'undefined') {
   // Last chance to save when the tab is hidden or closed.
   window.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flush();
+    // Drive: leaving the app is a good moment to sync what's been saved on the device.
+    if (document.visibilityState === 'hidden') flush().then(() => state.storage?.kind === 'drive' && rescan());
     else rescan();
   });
   window.addEventListener('focus', () => rescan());
+  window.addEventListener('online', () => rescan());
+  // Drive: edits are saved on the device right away and synced with Drive every
+  // SYNC_EVERY ms (sending this device's edits, fetching other devices'), plus when
+  // the app is opened, focused or hidden, and whenever the Sync button is pressed.
+  setInterval(() => {
+    if (state.storage?.kind === 'drive' && document.visibilityState === 'visible') rescan();
+  }, SYNC_EVERY);
   window.addEventListener('beforeunload', (e) => {
     if (state.saving === 'pending') {
       flush();
@@ -171,7 +213,7 @@ function applyLoaded(data, storage, carry) {
       notes = carry.notes;
       sketches = carry.sketches;
     } else {
-      const welcome = blankNote('Welcome to Margin', WELCOME_DOC);
+      const welcome = blankNote('Welcome to Notezz', WELCOME_DOC);
       notes = { [welcome.id]: welcome };
       sketches = {};
     }
@@ -182,6 +224,7 @@ function applyLoaded(data, storage, carry) {
     ...s,
     status: 'ready',
     storage,
+    sync: storage.kind === 'drive' ? s.sync : null,
     saving: 'saved',
     saveError: null,
     notes,
@@ -209,6 +252,50 @@ async function useBrowser(carry) {
   applyLoaded(data, { kind: 'browser', label: 'This browser' }, carry);
 }
 
+// Drive couldn't be reached: try again soon (5s, 10s, 20s ... up to 1 min).
+// Sign-in problems wait for a click instead: browsers block the sign-in pop-up otherwise.
+let retryTimer = null;
+let retryDelay = 5000;
+function setSync(sync) {
+  setState((s) => (s.sync === sync && sync !== 'synced' ? s : { ...s, sync, syncedAt: sync === 'synced' ? Date.now() : s.syncedAt }));
+  if (sync === 'offline' || sync === 'error') {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(rescan, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 60000);
+  } else if (sync === 'synced') {
+    clearTimeout(retryTimer);
+    retryDelay = 5000;
+  }
+}
+
+async function useDrive(carry) {
+  await flush();
+  backend = createDriveBackend(setSync);
+  const data = await backend.load();
+  // Notes from the previous storage are added to what is already in Drive.
+  const extra = carry ? withoutUntouchedWelcome(carry) : null;
+  if (extra && Object.keys(data.notes).length) {
+    data.notes = { ...extra.notes, ...data.notes };
+    data.sketches = { ...extra.sketches, ...data.sketches };
+    data.order = [];
+  }
+  applyLoaded(data, { kind: 'drive', label: 'Google Drive' }, extra);
+  if (extra) {
+    Object.keys(extra.notes).forEach((id) => markDirty('note', id));
+    Object.keys(extra.sketches).forEach((id) => markDirty('sketch', id));
+  }
+}
+
+// The welcome note is created on every new device; don't copy it to Drive over and over.
+function withoutUntouchedWelcome(carry) {
+  const notes = { ...carry.notes };
+  for (const n of Object.values(notes)) {
+    if (WELCOME_TITLES.includes(n.title) && JSON.stringify(n.doc) === JSON.stringify(WELCOME_DOC)) delete notes[n.id];
+  }
+  const sketches = Object.fromEntries(Object.entries(carry.sketches).filter(([, k]) => notes[k.noteId]));
+  return { notes, sketches };
+}
+
 let started = false;
 export async function init() {
   if (started) return;
@@ -216,8 +303,13 @@ export async function init() {
   const mode = localStorage.getItem(MODE_KEY);
   try {
     if (mode === 'browser') return await useBrowser();
+    if (mode === 'drive' && driveConfigured()) return await useDrive();
     if (mode === 'folder' && folderAccessSupported()) {
-      const handle = await idbGet('folder');
+      let handle = await idbGet('folder');
+      if (!handle) {
+        handle = await readLegacyFolderHandle();
+        if (handle) await idbSet('folder', handle);
+      }
       if (handle) {
         const perm = await handle.queryPermission({ mode: 'readwrite' });
         if (perm === 'granted') return await useFolder(handle);
@@ -247,6 +339,7 @@ async function scanForOutsideChanges() {
       const notes = { ...s.notes, ...changes.notes };
       changes.removedNotes.forEach((id) => delete notes[id]);
       const sketches = { ...s.sketches, ...changes.sketches };
+      (changes.removedSketches || []).forEach((id) => delete sketches[id]);
       let order = s.order.filter((id) => notes[id]);
       const added = Object.keys(changes.notes).filter((id) => !order.includes(id));
       order = [...added, ...order];
@@ -272,7 +365,7 @@ export const actions = {
   async chooseFolder() {
     let handle;
     try {
-      handle = await window.showDirectoryPicker({ id: 'margin-notes', mode: 'readwrite', startIn: 'documents' });
+      handle = await window.showDirectoryPicker({ id: 'notezz-notes', mode: 'readwrite', startIn: 'documents' });
     } catch (err) {
       if (err.name === 'AbortError') return; // user cancelled
       throw err;
@@ -297,14 +390,43 @@ export const actions = {
     await useBrowser(carry);
   },
 
+  // Needs a click: it opens Google's sign-in window.
+  async useGoogleDrive() {
+    const carry = carryCurrent();
+    await signInToDrive();
+    localStorage.setItem(MODE_KEY, 'drive');
+    await idbDel('folder').catch(() => {});
+    await useDrive(carry);
+  },
+
+  // Token expired (about an hour) or was revoked: sign in again, then sync.
+  async driveSignIn() {
+    await signInToDrive();
+    rescan();
+  },
+
+  // The Sync button. Needs a click when signed out, since it may open Google's sign-in window.
+  async syncNow() {
+    if (state.sync === 'signin') await signInToDrive();
+    clearTimeout(retryTimer);
+    await flush();
+    rescan();
+  },
+
+  // Keeps the notes in this browser; the copy in Drive stays where it is.
+  async stopDriveSync() {
+    signOutOfDrive();
+    await actions.useBrowserStorage();
+  },
+
   exportBackup() {
     const { notes, order, sketches } = state;
-    const blob = new Blob([JSON.stringify({ app: 'margin', version: 1, notes, order, sketches }, null, 2)], {
+    const blob = new Blob([JSON.stringify({ app: 'notezz', version: 1, notes, order, sketches }, null, 2)], {
       type: 'application/json',
     });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `margin-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `notezz-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
@@ -312,7 +434,7 @@ export const actions = {
   // Adds the notes from a backup file (keeps existing ones).
   async importBackup(file) {
     const data = JSON.parse(await file.text());
-    if (data.app !== 'margin' || !data.notes) throw new Error('This is not a Margin backup file.');
+    if (!['notezz', LEGACY_BACKUP_APP].includes(data.app) || !data.notes) throw new Error('This is not a Notezz backup file.');
     const idMap = {};
     const notes = {};
     for (const n of Object.values(data.notes)) {
@@ -388,7 +510,8 @@ export const actions = {
     const id = uid();
     setState((s) => {
       const count = Object.values(s.sketches).filter((k) => k.noteId === noteId).length;
-      const sketch = { id, noteId, name: `Sketch ${count + 1}`, elements: [], createdAt: Date.now() };
+      const now = Date.now();
+      const sketch = { id, noteId, name: `Sketch ${count + 1}`, elements: [], createdAt: now, updatedAt: now };
       return { ...s, sketches: { ...s.sketches, [id]: sketch }, ui: { ...s.ui, sketchId: id, canvasOpen: true } };
     });
     markDirty('sketch', id);
@@ -403,8 +526,19 @@ export const actions = {
 
   setElements(id, elements) {
     if (!state.sketches[id]) return;
-    setState((s) => ({ ...s, sketches: { ...s.sketches, [id]: { ...s.sketches[id], elements } } }));
+    setState((s) => ({ ...s, sketches: { ...s.sketches, [id]: { ...s.sketches[id], elements, updatedAt: Date.now() } } }));
     markDirty('sketch', id);
+  },
+
+  // Only the display name changes. Files are named by sketch id, so links in notes keep working.
+  renameSketch(id, raw) {
+    const sketch = state.sketches[id];
+    const name = cleanSketchName(raw);
+    if (!sketch || !name || name === sketch.name) return;
+    setState((s) => ({ ...s, sketches: { ...s.sketches, [id]: { ...s.sketches[id], name, updatedAt: Date.now() } } }));
+    markDirty('sketch', id);
+    // The name is the image's alt text in the note's Markdown, so that file is rewritten too.
+    if (state.notes[sketch.noteId]) markDirty('note', sketch.noteId);
   },
 
   deleteSketch(id) {
@@ -414,6 +548,10 @@ export const actions = {
       return { ...s, sketches, ui: { ...s.ui, sketchId: s.ui.sketchId === id ? null : s.ui.sketchId } };
     });
     markDirty('deletedSketch', id);
+  },
+
+  setSketchView(view) {
+    if (SKETCH_VIEWS.includes(view)) actions.setUi({ sketchView: view });
   },
 
   setUi(patch) {

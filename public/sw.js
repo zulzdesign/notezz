@@ -1,6 +1,6 @@
-// Offline support: keeps the app shell cached so Margin opens without a network.
+// Offline support: keeps the app shell cached so Notezz opens without a network.
 // Notes themselves never pass through here — they live in your folder or browser storage.
-const CACHE = 'margin-v3';
+const CACHE = 'notezz-v1'; // change to replace cached files; old caches are deleted on update
 
 self.addEventListener('install', (event) => {
   // Cache the page plus the built JS/CSS it links to, so the app works offline from the first visit.

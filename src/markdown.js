@@ -1,6 +1,6 @@
 // Convert between TipTap JSON documents and plain Markdown files.
 // Sketch blocks are written as a normal image line: ![Sketch 1](sketches/<id>.svg)
-// so other Markdown apps show the drawing, and Margin can turn it back into a sketch.
+// so other Markdown apps show the drawing, and Notezz can turn it back into a sketch.
 import { marked } from 'marked';
 
 const SKETCH_SRC = /^sketches\/([A-Za-z0-9_-]+)\.svg$/;

@@ -39,6 +39,7 @@ export default function SketchCanvas({ sketch, sketches, placed, onAddToNote, on
   const [draft, setDraft] = useState(null);
   const [selected, setSelected] = useState(null);
   const [textBox, setTextBox] = useState(null);
+  const [renaming, setRenaming] = useState(null); // draft name while renaming
   const [, rerender] = useState(0);
 
   const svgRef = useRef(null);
@@ -54,7 +55,13 @@ export default function SketchCanvas({ sketch, sketches, placed, onAddToNote, on
     setSelected(null);
     setDraft(null);
     setTextBox(null);
+    setRenaming(null);
   }, [id]);
+
+  const saveName = () => {
+    if (renaming !== null) actions.renameSketch(id, renaming);
+    setRenaming(null);
+  };
 
   const pushHistory = (base) => {
     h.past.push(base);
@@ -216,17 +223,39 @@ export default function SketchCanvas({ sketch, sketches, placed, onAddToNote, on
     <div className="canvas-card">
       <div className="canvas-head">
         <div className="canvas-title">
-          <label className="sr-only" htmlFor="sketch-pick">Sketch</label>
-          <select
-            id="sketch-pick"
-            className="sketch-pick"
-            value={id}
-            onChange={(e) => actions.setUi({ sketchId: e.target.value })}
-          >
-            {sketches.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
-            ))}
-          </select>
+          {renaming !== null ? (
+            <input
+              className="sketch-name-input canvas-rename"
+              value={renaming}
+              autoFocus
+              maxLength={60}
+              aria-label="Sketch name"
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setRenaming(e.target.value)}
+              onBlur={saveName}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') saveName();
+                if (e.key === 'Escape') setRenaming(null);
+              }}
+            />
+          ) : (
+            <>
+              <label className="sr-only" htmlFor="sketch-pick">Sketch</label>
+              <select
+                id="sketch-pick"
+                className="sketch-pick"
+                value={id}
+                onChange={(e) => actions.setUi({ sketchId: e.target.value })}
+              >
+                {sketches.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+              <button type="button" className="icon-btn" onClick={() => setRenaming(sketch.name)} aria-label="Rename sketch" title="Rename sketch">
+                <Icon name="edit" size={18} />
+              </button>
+            </>
+          )}
           <button type="button" className="icon-btn" onClick={onNew} aria-label="New sketch" title="New sketch">
             <Icon name="plus" />
           </button>
@@ -243,12 +272,12 @@ export default function SketchCanvas({ sketch, sketches, placed, onAddToNote, on
             <Icon name="trash" />
           </button>
           {placed ? (
-            <button type="button" className="btn btn-soft" onClick={onShowInNote}>
-              <Icon name="check" size={16} /> In note
+            <button type="button" className="btn btn-soft" onClick={onShowInNote} aria-label="In note">
+              <Icon name="check" size={16} /> <span className="btn-label">In note</span>
             </button>
           ) : (
-            <button type="button" className="btn btn-dark" onClick={onAddToNote} title="Adds the sketch under the paragraph your cursor is in">
-              <Icon name="insert" size={16} /> Add to note
+            <button type="button" className="btn btn-dark" onClick={onAddToNote} aria-label="Add to note" title="Adds the sketch under the paragraph your cursor is in">
+              <Icon name="insert" size={16} /> <span className="btn-label">Add to note</span>
             </button>
           )}
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close canvas" title="Close canvas">

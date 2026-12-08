@@ -28,6 +28,10 @@ jobs:
       # npm install (not npm ci): tolerates a lockfile made on another OS/npm version
       - run: npm install --no-audit --no-fund
       - run: npm run build
+        env:
+          # Google Drive sync: OAuth client id (public, not a secret). Set it in
+          # repo Settings > Secrets and variables > Actions > Variables. Empty = sync hidden.
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

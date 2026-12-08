@@ -1,6 +1,6 @@
 {
-  "name": "Margin",
-  "short_name": "Margin",
+  "name": "Notezz",
+  "short_name": "Notezz",
   "description": "Notes with a sketch canvas beside them.",
   "start_url": "./",
   "scope": "./",

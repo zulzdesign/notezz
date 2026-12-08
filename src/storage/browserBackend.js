@@ -1,6 +1,6 @@
 // Fallback for browsers without folder access (Safari, Firefox, phones):
 // everything is kept in this browser's localStorage.
-const KEY = 'margin-v1';
+const KEY = 'notezz-v1';
 
 export function createBrowserBackend() {
   return {

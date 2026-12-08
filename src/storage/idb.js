@@ -1,6 +1,6 @@
 // Minimal IndexedDB key-value store. Used only to remember the chosen folder:
 // a folder handle can't go in localStorage, but IndexedDB can keep it between visits.
-const DB = 'margin';
+const DB = 'notezz';
 const STORE = 'kv';
 
 function open() {

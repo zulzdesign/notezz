@@ -164,8 +164,8 @@ export async function createFolderBackend(dir) {
       }
     },
 
-    // Look for changes made outside Margin (another app, Finder, sync).
-    // Skips anything with unsaved edits in Margin so typing is never overwritten.
+    // Look for changes made outside Notezz (another app, Finder, sync).
+    // Skips anything with unsaved edits in Notezz so typing is never overwritten.
     async rescan(state, isDirty) {
       const changes = { notes: {}, removedNotes: [], sketches: {} };
       const seen = new Set();
